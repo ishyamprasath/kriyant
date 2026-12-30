@@ -1,5 +1,6 @@
 "use client";
 
+import {DemoUsage,useAccount} from "../Session";
 import VoiceOrb from "../spatial/VoiceOrb";
 import {useAssistantVoice} from "./useAssistantVoice";
 import Link from "next/link";
@@ -65,6 +66,7 @@ export function WorkspaceAssistant({ onClose,listenRequest=0 }: { onClose: () =>
   const { orgId, language, activeOrg,loadingSession,session,devRole } = useEnterprise();
   const router = useRouter();
   const heading = useId();
+  const {preview}=useAccount();
   const [message, setMessage] = useState("");
   const scope=JSON.stringify([session?.user_id,orgId,session?.role,devRole]);
   const key="kriyant.assistant.v1."+scope;
@@ -178,11 +180,11 @@ export function WorkspaceAssistant({ onClose,listenRequest=0 }: { onClose: () =>
           body:JSON.stringify({view,message:setup?"Onboard "+setup+". Other requested steps from this instruction: "+text:text,language,history:!setup?
             desktop.slice(-6)
               .map(e=>({question:e.message.slice(0,500),answer:narration(e).slice(0,1000)})):[]})
-        });
+        }).finally(()=>{if(preview)window.dispatchEvent(new Event("demo-usage"))});
       const plan:Plan=explicit?{action:"workflow",steps:explicit,target:"home",reply:"",title:"",content:""}:
         await planRequest().catch(error=>{
           check();
-          if(!String(error).includes("could not prepare"))throw error;
+          if(preview||!String(error).includes("could not prepare"))throw error;
           setStep("Retrying the plan before taking any actions…");
           return planRequest();
         });
@@ -347,6 +349,7 @@ export function WorkspaceAssistant({ onClose,listenRequest=0 }: { onClose: () =>
       </section>}
       {!!queue.length&&<ol className={styles.progress}>{queue.map((task,i)=>
         <li key={i} aria-current={i===index?"step":undefined} data-done={i<index}>{i<index?"✓ ":""}{label(task)}</li>)}</ol>}
+      <DemoUsage/>
       {busy&&!approval&&<button type="button" onClick={()=>cancel.current.abort()}>Stop workflow</button>}
       {busy && <p>{step||"Working…"}</p>}
       {approval&&<div><button onClick={()=>approval(true)}>Approve</button> <button onClick={()=>approval(false)}>Cancel</button></div>}

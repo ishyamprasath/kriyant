@@ -1,4 +1,13 @@
 """Isolated, disposable sample workspaces for public demo sessions."""
+from datetime import datetime, timezone
+from hashlib import sha256
+
+from fastapi import HTTPException
+from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
+
+from app.database import SessionLocal
+from app.models import DemoMember, DemoUsage
 from contextvars import ContextVar
 from pathlib import Path
 from secrets import token_urlsafe
@@ -16,8 +25,10 @@ _lock = Lock()
 _stores = None
 sandbox = ContextVar("demo_sandbox", default=None)
 _sessions = {}
-_turns = {}
+_members = {}
+_workspaces = {}
 _names = {}
+VISITOR = "kriyant_visitor"
 
 
 def display_name(token):
@@ -25,31 +36,91 @@ def display_name(token):
         return _names.get(token, "Demo visitor")
 
 
+def today():
+    return datetime.now(timezone.utc).date().isoformat()
+
+
 def take_assistant_turn(token):
-    from datetime import datetime, timezone
-
-    day = datetime.now(timezone.utc).date()
-    with _lock:
-        count = _turns.get(token, (day, 0))
-        used = count[1] if count[0] == day else 0
-        if used >= 5:
+    with _lock, SessionLocal.begin() as db:
+        if token not in _members:
             return False
-        _turns[token] = (day, used + 1)
-        return True
+        if db.get_bind().dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert
+        else:
+            from sqlalchemy.dialects.sqlite import insert
+        stmt = insert(DemoUsage).values(visitor=_members[token], day=today(), requests=1)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["visitor", "day"],
+            set_={"requests": DemoUsage.requests + 1, "last_used": func.now()},
+            where=DemoUsage.requests < 3,
+        )
+        return db.execute(stmt).rowcount == 1
 
 
-def new_session(name="Demo visitor"):
+def usage(token):
+    with _lock, SessionLocal() as db:
+        visitor = _members.get(token)
+        if not visitor:
+            raise HTTPException(401, "Start a demo first.")
+        org = db.get(DemoMember, visitor).organisation
+        users = db.scalars(select(DemoMember.visitor).filter_by(organisation=org)).all()
+        day = today()
+        counts = dict(db.execute(select(DemoUsage.visitor, DemoUsage.requests).where(
+            DemoUsage.visitor.in_(users), DemoUsage.day == day)).all())
+        return {"invite": org, "seats": len(users), "day": day,
+                "remaining": 3 - counts.get(visitor, 0), "org_used": sum(counts.values())}
+
+
+def join(visitor, invite):
+    for _ in range(3):
+        try:
+            with SessionLocal.begin() as db:
+                existing = db.get(DemoMember, visitor)
+                if existing:
+                    if invite and invite != existing.organisation:
+                        raise HTTPException(409, "This browser already belongs to a demo organisation.")
+                    return existing.organisation
+                org = invite or token_urlsafe(18)
+                taken = db.scalar(select(func.count()).select_from(DemoMember).filter_by(organisation=org))
+                if invite and not taken:
+                    raise HTTPException(404, "Check your demo invite code.")
+                if taken >= 3:
+                    raise HTTPException(409, "This demo organisation already has three users.")
+                db.add(DemoMember(visitor=visitor, organisation=org, seat=taken + 1))
+                return org
+        except IntegrityError:
+            continue
+    raise HTTPException(409, "Please retry joining the demo.")
+
+
+def _end(key):
+    _sessions.pop(key, None)
+    _members.pop(key, None)
+    _names.pop(key, None)
+
+
+def new_session(name, identity, invite):
     with _lock:
         now = monotonic()
-        for key, (expires, resources) in list(_sessions.items()):
+        visitor = sha256(identity.encode()).hexdigest()
+        for key, (expires, org) in list(_sessions.items()):
             if expires <= now:
-                del _sessions[key]
-                _turns.pop(key, None)
-                _names.pop(key, None)
-        if len(_sessions) >= 32:
+                _end(key)
+        for org, (expires, _) in list(_workspaces.items()):
+            if expires <= now:
+                del _workspaces[org]
+        if len(_sessions) >= 32 and visitor not in _members.values():
             return None
+        org = join(visitor, invite)
+        if org not in _workspaces and len(_workspaces) >= 32:
+            return None
+        for key, member in list(_members.items()):
+            if member == visitor:
+                _end(key)
         token = "preview-" + token_urlsafe(32)
-        _sessions[token] = (now + 3600, None)
+        expires, _ = _workspaces.setdefault(org, (now + 3600, None))
+        _sessions[token] = (expires, org)
+        _members[token] = visitor
         _names[token] = name
         return token
 
@@ -59,18 +130,17 @@ def session_stores(token):
         session = _sessions.get(token)
         if session is None or session[0] <= monotonic():
             return None
-        expires, resources = session
+        expires, org = session
+        resources = _workspaces[org][1]
         if resources is None:
             resources = build_stores()
-            _sessions[token] = (expires, resources)
+            _workspaces[org] = (expires, resources)
         return resources
 
 
 def end_session(token):
     with _lock:
-        _sessions.pop(token, None)
-        _turns.pop(token, None)
-        _names.pop(token, None)
+        _end(token)
 
 
 def stores():
