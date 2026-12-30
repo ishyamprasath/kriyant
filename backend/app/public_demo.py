@@ -54,7 +54,7 @@ def take_assistant_turn(token):
             set_={"requests": DemoUsage.requests + 1, "last_used": func.now()},
             where=DemoUsage.requests < 3,
         )
-        return db.execute(stmt).rowcount == 1
+        return db.execute(stmt.returning(DemoUsage.requests)).scalar_one_or_none() is not None
 
 
 def usage(token):
