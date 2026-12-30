@@ -132,7 +132,7 @@ async def limit_live_ai_requests(request: Request, call_next):
                 return JSONResponse({"detail": "The shared demo has reached its hourly voice and AI limit."}, status_code=429)
             live_ai_requests.append(now)
     cookie = request.cookies.get(auth.COOKIE, "")
-    if auth.PUBLIC_DEMO and cookie.startswith("preview-") and path != "/api/auth/login":
+    if auth.PUBLIC_DEMO and cookie.startswith("preview-") and path not in {"/api/auth/login", "/api/auth/demo"}:
         if path == "/api/auth/logout" and request.method == "POST":
             try:
                 auth.check_origin(request)
@@ -158,8 +158,12 @@ async def limit_live_ai_requests(request: Request, call_next):
         if resources is None:
             return JSONResponse({"detail": "Demo session expired. Open a new sandbox."}, status_code=401)
         if request.method == "POST" and path == "/v1/enterprise/assistant/plan":
-            if not public_demo.take_assistant_turn(cookie):
-                return JSONResponse({"detail": "You have used today's five demo assistant requests."}, status_code=429)
+            try:
+                auth.check_origin(request)
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+            if not await run_in_threadpool(public_demo.take_assistant_turn, cookie):
+                return JSONResponse({"detail": "All 3 demo requests used. Resets at midnight UTC."}, status_code=429)
         token = public_demo.active.set(True)
         sandbox_token = public_demo.sandbox.set(resources)
         try:

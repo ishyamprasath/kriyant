@@ -6,6 +6,7 @@ from secrets import token_urlsafe
 from threading import Lock
 from time import time
 
+import httpx
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -154,7 +155,55 @@ class SignupEmail(BaseModel):
     email: str = Field(max_length=254)
 
 
+def signup_provider() -> str | None:
+    config = [environ.get("KRIYANT_GMAIL_" + key, "").strip()
+              for key in ("CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN", "FROM")]
+    if any(config):
+        return "gmail" if all(config) and "@" in config[-1] else None
+    if all(environ.get("KRIYANT_SMTP_" + key, "").strip()
+           for key in ("HOST", "FROM", "USER", "PASSWORD")):
+        return "smtp"
+    return None
+
+
 def send_signup_code(email: str, code: str):
+    subject = "Verify your Kriyant email"
+    text = (f"Your Kriyant verification code is:\n\n{code}\n\nIt expires in 15 minutes. "
+            "If you did not request this code, you can ignore this email.")
+    provider = signup_provider()
+    if provider == "gmail":
+        from base64 import urlsafe_b64encode
+        from email.message import EmailMessage
+
+        message = EmailMessage()
+        message["From"] = environ["KRIYANT_GMAIL_FROM"].strip()
+        message["To"] = email
+        message["Subject"] = subject
+        message.set_content(text)
+        token = httpx.post("https://oauth2.googleapis.com/token", data={
+            "client_id": environ["KRIYANT_GMAIL_CLIENT_ID"].strip(),
+            "client_secret": environ["KRIYANT_GMAIL_CLIENT_SECRET"].strip(),
+            "refresh_token": environ["KRIYANT_GMAIL_REFRESH_TOKEN"].strip(),
+            "grant_type": "refresh_token",
+        }, timeout=10, follow_redirects=False)
+        token.raise_for_status()
+        credentials = token.json()
+        if not isinstance(credentials, dict) or not credentials.get("access_token"):
+            raise ValueError("Mail authentication failed.")
+        response = httpx.post(
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+            headers={"Authorization": "Bearer " + credentials["access_token"]},
+            json={"raw": urlsafe_b64encode(message.as_bytes()).decode("ascii")},
+            timeout=10, follow_redirects=False,
+        )
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict) or not result.get("id"):
+            raise ValueError("Email delivery was not accepted.")
+        return
+    if provider != "smtp":
+        raise ValueError("Email delivery is not configured.")
+
     from email.message import EmailMessage
     from smtplib import SMTP, SMTP_SSL
     from ssl import create_default_context
@@ -162,8 +211,8 @@ def send_signup_code(email: str, code: str):
     message = EmailMessage()
     message["From"] = environ["KRIYANT_SMTP_FROM"]
     message["To"] = email
-    message["Subject"] = "Verify your Kriyant email"
-    message.set_content(f"Your Kriyant verification code is:\n\n{code}\n\nIt expires in 15 minutes.")
+    message["Subject"] = subject
+    message.set_content(text)
     port = int(environ.get("KRIYANT_SMTP_PORT", "465"))
     context = create_default_context()
     host = environ["KRIYANT_SMTP_HOST"]
@@ -186,8 +235,7 @@ def options(request: Request):
     from app.enterprise.auth import is_local_request
     local = is_local_request(request.client.host if request.client else None, request.url.hostname)
     hosted_signup = HOSTED and environ.get("KRIYANT_SELF_SIGNUP", "1") == "1"
-    hosted_signup = hosted_signup and all(environ.get("KRIYANT_SMTP_" + key, "").strip()
-                                          for key in ("HOST", "FROM", "USER", "PASSWORD"))
+    hosted_signup = hosted_signup and signup_provider() is not None
     return {"email_verification": hosted_signup, "registration": hosted_signup or (local and not INTEGRATED and environ.get("KRIYANT_WORKSTATION") == "1")}
 
 
@@ -216,7 +264,7 @@ def signup_code(body: SignupEmail, request: Request, db: Session = Depends(get_d
     db.commit()
     try:
         send_signup_code(email, code)
-    except (OSError, SMTPException, ValueError):
+    except (OSError, SMTPException, ValueError, httpx.HTTPError):
         db.execute(delete(SignupChallenge).where(SignupChallenge.digest == digest(code)))
         db.commit()
         raise HTTPException(503, "Could not send a verification email. Try again shortly.") from None
@@ -255,20 +303,41 @@ def register(body: Registration, request: Request, response: Response, db: Sessi
     return start_session(user, request, response, db)
 
 
+class DemoLogin(BaseModel):
+    name: str = Field(default="", max_length=60)
+    invite: str = Field(default="", max_length=32)
+
+
+@router.post("/demo", dependencies=[Depends(check_origin)])
+def open_demo(body: DemoLogin, request: Request, response: Response):
+    if not PUBLIC_DEMO:
+        raise HTTPException(403, "Demo unavailable.")
+    demo_name = body.name.strip() or "Demo visitor"
+    identity_key = request.cookies.get(public_demo.VISITOR) or token_urlsafe(32)
+    demo_token = public_demo.new_session(demo_name, identity_key, body.invite.strip())
+    if demo_token is None:
+        raise HTTPException(503, "All demo sandboxes are in use. Try again later.")
+    for key, value, lifetime in [(COOKIE, demo_token, 3600), (public_demo.VISITOR, identity_key, 2592000)]:
+        response.set_cookie(key, value, max_age=lifetime, httponly=True,
+                            secure=HOSTED or request.url.scheme == "https", samesite="strict", path="/")
+    response.headers["Cache-Control"] = "no-store"
+    return {"name": demo_name, "email": public_demo.EMAIL, "role": "operator",
+            "subject": "meena", "site": "site-1", "line": "L1", "preview": True}
+
+
+@router.get("/demo-usage", dependencies=[Depends(check_origin)])
+def demo_usage(request: Request):
+    if not public_demo.active.get():
+        raise HTTPException(403, "Demo only.")
+    return public_demo.usage(request.cookies.get(COOKIE))
+
+
 @router.post("/login", dependencies=[Depends(check_origin)])
 def login(body: Login, request: Request, response: Response, db: Session = Depends(get_db)):
     if PUBLIC_DEMO and body.email.strip().lower() == public_demo.EMAIL:
         if body.password.get_secret_value() != public_demo.PASSWORD:
             raise HTTPException(401, "Email or password is incorrect.")
-        demo_name = body.demo_name.strip() or "Demo visitor"
-        demo_token = public_demo.new_session(demo_name)
-        if demo_token is None:
-            raise HTTPException(503, "All demo sandboxes are in use. Try again later.")
-        response.set_cookie(COOKIE, demo_token, max_age=3600, httponly=True,
-                            secure=HOSTED or request.url.scheme == "https", samesite="strict", path="/")
-        response.headers["Cache-Control"] = "no-store"
-        return {"name": demo_name, "email": public_demo.EMAIL, "role": "operator",
-                "subject": "meena", "site": "site-1", "line": "L1", "preview": True}
+        return open_demo(DemoLogin(name=body.demo_name[:60]), request, response)
     user = db.get(Account, body.email.strip().lower())
     verify(user, body.password.get_secret_value())
     return start_session(user, request, response, db)

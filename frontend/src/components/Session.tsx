@@ -36,6 +36,7 @@ function AuthenticatedSession({children}:{children:ReactNode}) {
   const [error,setError]=useState("");
 
   const [emailVerification,setEmailVerification]=useState(false);
+  const [invite,setInvite]=useState("");
   const [guest,setGuest]=useState("");
   const [codeSent,setCodeSent]=useState(false);
   const [pending,setPending]=useState(false);
@@ -81,8 +82,8 @@ function AuthenticatedSession({children}:{children:ReactNode}) {
   async function openDemo(){
     setPending(true); setError("");
     try {
-      const signed=await apiRequest<User>("/api/auth/login", {
-        method:"POST", body:JSON.stringify({email:"demo@kriyant.test",password:"Explore-Kriyant",demo_name:guest.trim()}),
+      const signed=await apiRequest<User>("/api/auth/demo", {
+        method:"POST", body:JSON.stringify({name:guest.trim(),invite:invite.trim()}),
       });
       window.localStorage.removeItem("kriyant-active-org-id");
       bindAccountSubject(signed.subject); setUser(signed);
@@ -116,13 +117,14 @@ function AuthenticatedSession({children}:{children:ReactNode}) {
         {register?"Back to sign in":"Create an account"}
       </button>}
       {!register&&canDemo&&<div className="kr-guest">
-        <label>Try a simulated workspace
-          <input placeholder="Display name (optional)" value={guest} maxLength={60} onChange={e=>setGuest(e.target.value)}/>
-        </label>
-        <p>Enter a name to add machines, or explore the example factory. This sandbox expires in one hour.</p>
         <button type="button" disabled={pending} onClick={openDemo}>
-          {guest.trim()?"Start with sample data":"Explore demo sandbox"} <ArrowRight size={16}/>
+          {invite.trim()?"Join demo":"Try demo"} <ArrowRight size={16}/>
         </button>
+        <p>One-hour sandbox. Up to 3 users per organisation and 3 assistant requests per user daily.</p>
+        <details><summary>Add a name or join a team</summary>
+          <label>Display name<input value={guest} maxLength={60} onChange={e=>setGuest(e.target.value)}/></label>
+          <label>Demo invite code<input autoComplete="off" value={invite} maxLength={32} onChange={e=>setInvite(e.target.value)}/></label>
+        </details>
       </div>}
     </form>
   </main>;
@@ -139,6 +141,29 @@ function clearSpatialPreview() {
 export function AccountMenu(){
   return <SignedInMenu/>;
 }
+export function DemoUsage({details=false}:{details?:boolean}){
+  const {preview}=useAccount();
+  const [usage,setUsage]=useState<{remaining:number;seats:number;invite:string;org_used:number}>();
+  useEffect(()=>{
+    if(!preview)return;
+    let active=true;
+    const refresh=()=>apiRequest<NonNullable<typeof usage>>("/api/auth/demo-usage")
+      .then(data=>{if(active)setUsage(data)}).catch(()=>{if(active)setUsage(undefined)});
+    void refresh();
+    window.addEventListener("demo-usage",refresh);
+    return ()=>{active=false;window.removeEventListener("demo-usage",refresh)};
+  },[preview]);
+  if(!preview||!usage)return null;
+  return <div>
+    <small>{usage.remaining} of 3 assistant requests left. Resets at midnight UTC.</small>
+    {details&&<>
+      <p>{usage.seats}/3 users · {usage.org_used}/9 requests today</p>
+      <label>Invite another demo user<input readOnly value={usage.invite} onFocus={e=>e.target.select()}/></label>
+      <small>Share this code only with teammates. They can edit your sandbox.</small>
+    </>}
+  </div>;
+}
+
 function SignedInMenu(){
   const user=useAccount();
   const modal=useRef<HTMLDialogElement>(null);
@@ -161,7 +186,7 @@ function SignedInMenu(){
     } catch {setMessage("Unable to sign out. Check the connection.")}
   }
   return <>
-    <button className="account" aria-label="My account" onClick={()=>modal.current?.showModal()}>
+    <button className="account" aria-label="My account" onClick={()=>{window.dispatchEvent(new Event("demo-usage"));modal.current?.showModal()}}>
       <CircleUserRound/><span>{user.name}</span>
     </button>
     <dialog ref={modal} onClose={()=>{setMessage("");modal.current?.querySelector("form")?.reset()}}>
@@ -169,7 +194,7 @@ function SignedInMenu(){
         <button aria-label="Close account" onClick={()=>modal.current?.close()}><X/></button>
       </div>
       <p className="muted">{user.email}</p>
-      {user.preview ? <p>Read-only sample workspace</p> : <form className="stack" onSubmit={change}>
+      {user.preview ? <DemoUsage details/> : <form className="stack" onSubmit={change}>
         <label>Current password<input name="current" type="password" autoComplete="current-password" required/></label>
         <label>New password (12 characters minimum)<input name="replacement" type="password" autoComplete="new-password" minLength={12} maxLength={256} required/></label>
         <button className="button primary">Change password</button>

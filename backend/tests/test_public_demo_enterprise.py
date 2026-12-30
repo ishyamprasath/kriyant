@@ -51,3 +51,34 @@ def test_named_preview_starter(monkeypatch):
         assert len(client.get(url+"workspace").json()["assets"]) >= 4
         assert client.post("/v1/enterprise/orgs/onboard", json={}).status_code == 403
         client.post("/api/auth/logout")
+
+
+def test_demo_seats_usage_and_renewal(monkeypatch):
+    monkeypatch.setattr(auth, "PUBLIC_DEMO", True)
+    with TestClient(app, base_url="https://testserver") as c:
+        def start(code=""):
+            return c.post("/api/auth/demo", json={"invite":code})
+
+        def stats():
+            return c.get("/api/auth/demo-usage").json()
+
+        def ask():
+            return c.post("/v1/enterprise/assistant/plan", json={"message":"list all machines available"}).status_code
+
+        assert start().status_code == 200
+        invite = stats()["invite"]
+        assert [ask() for _ in range(4)] == [200, 200, 200, 429]
+        c.post("/api/auth/logout")
+        assert start().status_code == 200
+        assert stats()["remaining"] == 0 and ask() == 429
+        for seat in (2, 3):
+            c.cookies.clear()
+            assert start(invite).status_code == 200
+            assert stats()["remaining"] == 3 and stats()["seats"] == seat
+            assert ask() == 200
+        assert stats()["org_used"] == 5
+        monkeypatch.setattr(public_demo, "today", lambda: "2099-01-01")
+        assert stats()["remaining"] == 3 and stats()["org_used"] == 0
+        c.cookies.clear()
+        assert start(invite).status_code == 409
+        assert start().status_code == 200 and stats()["invite"] != invite

@@ -250,3 +250,20 @@ class LoginSession(Base):
     digest: Mapped[str] = mapped_column(String(64), primary_key=True)
     email: Mapped[str] = mapped_column(ForeignKey("accounts.email"), index=True)
     expires: Mapped[int] = mapped_column(Integer, index=True)
+
+
+class DemoMember(Base):
+    __tablename__ = "demo_members"
+    __table_args__ = (UniqueConstraint("organisation", "seat"),)
+    visitor: Mapped[str] = mapped_column(String(64), primary_key=True)
+    organisation: Mapped[str] = mapped_column(String(32))
+    seat: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DemoUsage(Base):
+    __tablename__ = "demo_daily_usage"
+    visitor: Mapped[str] = mapped_column(ForeignKey("demo_members.visitor"), primary_key=True)
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    requests: Mapped[int] = mapped_column(Integer)
+    last_used: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

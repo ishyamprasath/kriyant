@@ -185,7 +185,11 @@ For a temporary simulation, enter a display name on the sign-in screen and choos
 
 Signed-in workspace owners can choose **Starting data** when creating an organization or **Add assets** in Machine Twin later. Food processing includes five stations, assembly includes four and IT includes three. Simulated readings include 30 seconds of history. Persistent workspaces keep the assets when simulation pauses after one hour. Use **Start simulation** in Live signals to resume. Samples never connect to plant equipment.
 
-Hosted registration requires the Render service environment variables `KRIYANT_SMTP_HOST`, `KRIYANT_SMTP_FROM`, `KRIYANT_SMTP_USER` and `KRIYANT_SMTP_PASSWORD`. Set `KRIYANT_SMTP_PORT` to 465 for implicit TLS (default) or 587 for STARTTLS. Set `KRIYANT_SELF_SIGNUP=0` to disable signup explicitly. Verification codes expire after 15 minutes. Keep credentials in the deployment environment.
+For public signup on Render Free, enable Gmail API and grant offline access with only the gmail.send scope. Set backend secrets `KRIYANT_GMAIL_CLIENT_ID`, `KRIYANT_GMAIL_CLIENT_SECRET`, `KRIYANT_GMAIL_REFRESH_TOKEN` and `KRIYANT_GMAIL_FROM` (the authorized address). Leave `KRIYANT_SELF_SIGNUP` unset or set it to `1`. Verify delivery and login after deployment. Testing-mode Google grants can expire after seven days.
+
+Try demo creates a browser identity with a 30-day HTTP-only cookie. Invite up to two other browsers from My account. The shared simulation expires one hour after creation. The primary database tracks seats and assistant plan requests by pseudonymous visitor and UTC day across sign-outs. Each visitor gets three requests daily. A fresh browser can start a new organisation. Run a single backend process for the in-memory simulator and use persistent database storage for counters.
+
+For SMTP on a host that allows it, omit all Gmail variables and configure `KRIYANT_SMTP_HOST`, `KRIYANT_SMTP_FROM`, `KRIYANT_SMTP_USER` and `KRIYANT_SMTP_PASSWORD`. Set `KRIYANT_SMTP_PORT` to 465 for implicit TLS (default) or 587 for STARTTLS. Set `KRIYANT_SELF_SIGNUP=0` to disable signup explicitly. Verification codes expire after 15 minutes. Keep credentials in the deployment environment.
 
 1. Open **[Kriyant Studio](https://kriyant-studio.vercel.app/)** and select **Explore demo sandbox**.
 2. In **Machine Twin**, select a machine to see its readings.
