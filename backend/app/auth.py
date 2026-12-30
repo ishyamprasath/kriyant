@@ -6,6 +6,7 @@ from secrets import token_urlsafe
 from threading import Lock
 from time import time
 
+import httpx
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -154,7 +155,44 @@ class SignupEmail(BaseModel):
     email: str = Field(max_length=254)
 
 
+def signup_provider() -> str | None:
+    key = environ.get("RESEND_API_KEY", "").strip()
+    sender = environ.get("KRIYANT_RESEND_FROM", "").strip()
+    if key or sender:
+        # The shared Resend test domain cannot deliver public registrations.
+        from email.utils import parseaddr
+        address = parseaddr(sender)[1]
+        name, _, domain = address.rpartition("@")
+        if key and name and "." in domain and domain.lower() != "resend.dev":
+            return "resend"
+        return None
+    if all(environ.get("KRIYANT_SMTP_" + key, "").strip()
+           for key in ("HOST", "FROM", "USER", "PASSWORD")):
+        return "smtp"
+    return None
+
+
 def send_signup_code(email: str, code: str):
+    subject = "Verify your Kriyant email"
+    text = (f"Your Kriyant verification code is:\n\n{code}\n\nIt expires in 15 minutes. "
+            "If you did not request this code, you can ignore this email.")
+    provider = signup_provider()
+    if provider == "resend":
+        response = httpx.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": "Bearer " + environ["RESEND_API_KEY"].strip()},
+            json={"from": environ["KRIYANT_RESEND_FROM"].strip(), "to": [email],
+                  "subject": subject, "text": text},
+            timeout=10, follow_redirects=False,
+        )
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict) or not result.get("id"):
+            raise ValueError("Email delivery was not accepted.")
+        return
+    if provider != "smtp":
+        raise ValueError("Email delivery is not configured.")
+
     from email.message import EmailMessage
     from smtplib import SMTP, SMTP_SSL
     from ssl import create_default_context
@@ -162,8 +200,8 @@ def send_signup_code(email: str, code: str):
     message = EmailMessage()
     message["From"] = environ["KRIYANT_SMTP_FROM"]
     message["To"] = email
-    message["Subject"] = "Verify your Kriyant email"
-    message.set_content(f"Your Kriyant verification code is:\n\n{code}\n\nIt expires in 15 minutes.")
+    message["Subject"] = subject
+    message.set_content(text)
     port = int(environ.get("KRIYANT_SMTP_PORT", "465"))
     context = create_default_context()
     host = environ["KRIYANT_SMTP_HOST"]
@@ -186,8 +224,7 @@ def options(request: Request):
     from app.enterprise.auth import is_local_request
     local = is_local_request(request.client.host if request.client else None, request.url.hostname)
     hosted_signup = HOSTED and environ.get("KRIYANT_SELF_SIGNUP", "1") == "1"
-    hosted_signup = hosted_signup and all(environ.get("KRIYANT_SMTP_" + key, "").strip()
-                                          for key in ("HOST", "FROM", "USER", "PASSWORD"))
+    hosted_signup = hosted_signup and signup_provider() is not None
     return {"email_verification": hosted_signup, "registration": hosted_signup or (local and not INTEGRATED and environ.get("KRIYANT_WORKSTATION") == "1")}
 
 
@@ -216,7 +253,7 @@ def signup_code(body: SignupEmail, request: Request, db: Session = Depends(get_d
     db.commit()
     try:
         send_signup_code(email, code)
-    except (OSError, SMTPException, ValueError):
+    except (OSError, SMTPException, ValueError, httpx.HTTPError):
         db.execute(delete(SignupChallenge).where(SignupChallenge.digest == digest(code)))
         db.commit()
         raise HTTPException(503, "Could not send a verification email. Try again shortly.") from None

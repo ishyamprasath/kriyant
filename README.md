@@ -185,7 +185,9 @@ For a temporary simulation, enter a display name on the sign-in screen and choos
 
 Signed-in workspace owners can choose **Starting data** when creating an organization or **Add assets** in Machine Twin later. Food processing includes five stations, assembly includes four and IT includes three. Simulated readings include 30 seconds of history. Persistent workspaces keep the assets when simulation pauses after one hour. Use **Start simulation** in Live signals to resume. Samples never connect to plant equipment.
 
-Hosted registration requires the Render service environment variables `KRIYANT_SMTP_HOST`, `KRIYANT_SMTP_FROM`, `KRIYANT_SMTP_USER` and `KRIYANT_SMTP_PASSWORD`. Set `KRIYANT_SMTP_PORT` to 465 for implicit TLS (default) or 587 for STARTTLS. Set `KRIYANT_SELF_SIGNUP=0` to disable signup explicitly. Verification codes expire after 15 minutes. Keep credentials in the deployment environment.
+For public signup on Render Free, verify a sender domain with Resend and set `RESEND_API_KEY` (sending only) and `KRIYANT_RESEND_FROM` (for example `Kriyant <verify@your-domain.com>`) on the backend. Leave `KRIYANT_SELF_SIGNUP` unset or set it to `1`. Partial Resend settings and the shared resend.dev sender disable registration. After deploying, check `/api/auth/options`, then verify delivery to a separate mailbox and test login. Keep secrets out of frontend settings.
+
+For SMTP on a host that allows it, omit both Resend variables and configure `KRIYANT_SMTP_HOST`, `KRIYANT_SMTP_FROM`, `KRIYANT_SMTP_USER` and `KRIYANT_SMTP_PASSWORD`. Set `KRIYANT_SMTP_PORT` to 465 for implicit TLS (default) or 587 for STARTTLS. Set `KRIYANT_SELF_SIGNUP=0` to disable signup explicitly. Verification codes expire after 15 minutes. Keep credentials in the deployment environment.
 
 1. Open **[Kriyant Studio](https://kriyant-studio.vercel.app/)** and select **Explore demo sandbox**.
 2. In **Machine Twin**, select a machine to see its readings.
